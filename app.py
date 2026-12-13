@@ -1,6 +1,8 @@
 import hashlib
 import os
+import secrets
 import sqlite3
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -19,7 +21,7 @@ UPLOADS.mkdir(parents=True, exist_ok=True)
 PRIVATE.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI()
-app.add_middleware(SessionMiddleware, secret_key=os.environ.get("SECRET_KEY", "dropoff-dev-secret"))
+app.add_middleware(SessionMiddleware, secret_key=os.environ.get("SECRET_KEY") or secrets.token_hex(32))
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
 
@@ -136,10 +138,11 @@ async def upload(request: Request, file: UploadFile = File(...)):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
-    original = file.filename or "upload.bin"
-    stored = original
+    # Keep only the last path component of the client's name for display.
+    original = os.path.basename((file.filename or "").replace("\\", "/")).strip() or "upload.bin"
+    # The name on disk is ours, never the client's.
+    stored = uuid.uuid4().hex + Path(original).suffix[:16]
     dest = UPLOADS / stored
-    dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(await file.read())
     with db() as conn:
         conn.execute(
@@ -149,12 +152,21 @@ async def upload(request: Request, file: UploadFile = File(...)):
     return RedirectResponse("/", status_code=303)
 
 
-@app.get("/download")
-def download(name: str):
-    path = os.path.join(str(UPLOADS), name)
-    if not os.path.isfile(path):
+@app.get("/download/{file_id}")
+def download(request: Request, file_id: int):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM files WHERE id = ? AND user_id = ?", (file_id, user["id"])
+        ).fetchone()
+    if not row:
         return HTMLResponse("That file is not in the drop.", status_code=404)
-    return FileResponse(path, filename=os.path.basename(name))
+    path = (UPLOADS / row["stored_name"]).resolve()
+    if path.parent != UPLOADS.resolve() or not path.is_file():
+        return HTMLResponse("That file is not in the drop.", status_code=404)
+    return FileResponse(path, filename=row["original_name"])
 
 
 @app.get("/health")

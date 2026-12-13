@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: cpeg-dropoff
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
